@@ -238,13 +238,14 @@ async function insertMovement(
     patientId?: string | null;
     prescriptionId?: string | null;
     fillId?: string | null;
+    shipmentItemId?: string | null;
   },
 ) {
   await db.query(
-    `INSERT INTO movements (id, pharmacy_id, branch_id, product_id, batch_id, type, quantity, user_id, reference, note, patient_id, prescription_id, fill_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    `INSERT INTO movements (id, pharmacy_id, branch_id, product_id, batch_id, type, quantity, user_id, reference, note, patient_id, prescription_id, fill_id, shipment_item_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [newId(), ctx.pharmacy.id, m.branchId, m.productId, m.batchId, m.type, m.quantity, ctx.user.id, m.reference ?? "", m.note ?? "",
-     m.patientId ?? null, m.prescriptionId ?? null, m.fillId ?? null],
+     m.patientId ?? null, m.prescriptionId ?? null, m.fillId ?? null, m.shipmentItemId ?? null],
   );
 }
 
@@ -282,6 +283,8 @@ export interface ReceiveInput {
   supplierId: string | null;
   invoice: string;
   note?: string;
+  // Set when this delivery is an item of a shipment (see shipments.ts).
+  shipmentItemId?: string;
 }
 
 export async function receiveStock(ctx: Ctx, input: ReceiveInput, db?: Queryable): Promise<string> {
@@ -312,6 +315,7 @@ export async function receiveStock(ctx: Ctx, input: ReceiveInput, db?: Queryable
       quantity: input.quantity,
       reference: input.invoice.trim(),
       note: input.note?.trim(),
+      shipmentItemId: input.shipmentItemId,
     });
     return batchId;
   };

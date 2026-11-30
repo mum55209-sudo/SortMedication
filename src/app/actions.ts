@@ -40,7 +40,7 @@ import {
 import { parsePatientInput, savePatient, setPatientRemoved } from "@/lib/patients";
 import { cancelPrescription, createPrescription, parsePrescriptionInput } from "@/lib/prescriptions";
 import type { FillResult, TransferResult } from "@/lib/stock";
-import { createShipment, updateShipmentStatus, type ShipmentStatus } from "@/lib/shipments";
+import { createShipment, receiveShipment, updateShipmentStatus, type ShipmentStatus } from "@/lib/shipments";
 
 function text(fd: FormData, name: string): string {
   const value = fd.get(name);
@@ -457,6 +457,29 @@ export async function updateShipmentAction(fd: FormData): Promise<ActionResult> 
   }
   revalidatePath("/shipments");
   revalidatePath("/dashboard");
+}
+
+// "It has arrived": marks the shipment arrived and adds what came to stock.
+export async function receiveShipmentAction(fd: FormData): Promise<ActionResult> {
+  const ctx = await requireContext();
+  const shipmentId = text(fd, "id");
+  try {
+    await receiveShipment(ctx, shipmentId, {
+      receivedDate: text(fd, "receivedDate"),
+      items: fd.getAll("itemId").map(String).map((itemId) => ({
+        itemId,
+        quantity: wholeNumber(text(fd, `quantity_${itemId}`)),
+        lotNumber: text(fd, `lot_${itemId}`),
+        expiryDate: text(fd, `expiry_${itemId}`),
+      })),
+    });
+  } catch (err) {
+    return toActionError(err);
+  }
+  revalidatePath("/shipments");
+  revalidatePath("/dashboard");
+  revalidatePath("/inventory");
+  redirect("/shipments");
 }
 
 export async function changePasswordAction(fd: FormData): Promise<ActionResult> {

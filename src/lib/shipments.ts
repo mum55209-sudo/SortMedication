@@ -3,14 +3,20 @@
 // A shipment is "ordered" until someone marks it delayed, arrived or
 // cancelled. The app warns about a shipment when it is marked delayed, when
 // its expected date has passed and it still hasn't arrived, and for a week
-// after it arrives (as a reminder to record the stock with Receive stock).
+// after it arrives.
+//
+// Marking a shipment arrived (receiveShipment) adds its items to stock in the
+// same step: for each item the person enters how many units came, plus the
+// lot number and expiry from the pack, and the app records a "Received" stock
+// movement. A shipment can only be received once, so stock is never counted
+// twice, even if two people click at the same moment.
 
 import { newId, query, transaction } from "./db";
 import type { Ctx } from "./accounts";
 import { logActivity } from "./accounts";
 import { daysBetween, isISODate, todayISO } from "./domain";
 import { UserError } from "./errors";
-import { productLabel, requireCan } from "./stock";
+import { productLabel, receiveStock, requireCan } from "./stock";
 
 export const SHIPMENT_STATUS = {
   ordered: "On its way",
@@ -24,9 +30,16 @@ export type ShipmentStatus = keyof typeof SHIPMENT_STATUS;
 export const ARRIVED_NOTICE_DAYS = 7;
 
 export interface ShipmentItem {
+  id: string;
   product_id: string;
   product_label: string;
   quantity: number;
+  // Filled in when the shipment arrives: units that actually came, and the
+  // batch they went into. Null for items of shipments marked arrived before
+  // this was added (those were recorded by hand with Receive stock).
+  received_quantity: number | null;
+  lot_number: string | null;
+  expiry_date: string | null;
 }
 
 export interface Shipment {
@@ -66,8 +79,17 @@ export function alertText(s: Shipment, alert: ShipmentAlert, todayIso: string): 
     const days = daysBetween(s.expected_date, todayIso);
     return `${what} was due ${days === 1 ? "yesterday" : `${days} days ago`} and hasn't arrived.`;
   }
-  if (alert === "arrived") return `${what} has arrived. Record each item with Receive stock.`;
+  if (alert === "arrived") {
+    return addedToStock(s)
+      ? `${what} has arrived and was added to stock.`
+      : `${what} has arrived. Record each item with Receive stock.`;
+  }
   return "";
+}
+
+// True when the shipment's items went into stock automatically on arrival.
+export function addedToStock(s: Pick<Shipment, "status" | "items">): boolean {
+  return s.status === "arrived" && s.items.length > 0 && s.items.every((i) => i.received_quantity !== null);
 }
 
 export function shipmentTitle(s: Pick<Shipment, "supplier_name" | "reference">): string {
@@ -87,18 +109,29 @@ export async function listShipments(ctx: Ctx, { open = false } = {}): Promise<Sh
     [ctx.pharmacy.id, ctx.branch.id],
   );
   if (rows.length === 0) return [];
-  const items = await query<ShipmentItem & { shipment_id: string; name: string; strength: string; form: string }>(
-    `SELECT i.shipment_id, i.product_id, i.quantity, p.name, p.strength, p.form
-       FROM shipment_items i JOIN products p ON p.id = i.product_id
+  const items = await query<Omit<ShipmentItem, "product_label"> & { shipment_id: string; name: string; strength: string; form: string }>(
+    `SELECT i.id, i.shipment_id, i.product_id, i.quantity, i.received_quantity, b.lot_number,
+            to_char(b.expiry_date, 'YYYY-MM-DD') AS expiry_date, p.name, p.strength, p.form
+       FROM shipment_items i
+       JOIN products p ON p.id = i.product_id
+       LEFT JOIN batches b ON b.id = i.batch_id
       WHERE i.pharmacy_id = $1 AND i.shipment_id = ANY($2)
-      ORDER BY p.name`,
+      ORDER BY p.name, i.id`,
     [ctx.pharmacy.id, rows.map((r) => r.id)],
   );
   return rows.map((r) => ({
     ...r,
     items: items
       .filter((i) => i.shipment_id === r.id)
-      .map((i) => ({ product_id: i.product_id, quantity: i.quantity, product_label: productLabel(i) })),
+      .map((i) => ({
+        id: i.id,
+        product_id: i.product_id,
+        quantity: i.quantity,
+        product_label: productLabel(i),
+        received_quantity: i.received_quantity,
+        lot_number: i.lot_number,
+        expiry_date: i.expiry_date,
+      })),
   }));
 }
 
@@ -155,6 +188,12 @@ export async function createShipment(ctx: Ctx, input: ShipmentInput): Promise<st
   return id;
 }
 
+export async function getShipment(ctx: Ctx, shipmentId: string): Promise<Shipment | null> {
+  return (await listShipments(ctx)).find((s) => s.id === shipmentId) ?? null;
+}
+
+// Mark a shipment delayed or cancelled. (Arrived goes through receiveShipment,
+// so the stock is added at the same time.)
 export async function updateShipmentStatus(
   ctx: Ctx,
   shipmentId: string,
@@ -162,6 +201,7 @@ export async function updateShipmentStatus(
 ) {
   requireCan(ctx, "stock.receive");
   if (!(change.status in SHIPMENT_STATUS)) throw new UserError("Unknown shipment status.");
+  if (change.status === "arrived") throw new UserError("Use \"It has arrived\" to check the shipment in and add it to stock.");
   if (change.status === "delayed" && change.expectedDate && !isISODate(change.expectedDate)) {
     throw new UserError("The new expected date is not a valid date.");
   }
@@ -171,6 +211,8 @@ export async function updateShipmentStatus(
       [shipmentId, ctx.pharmacy.id, ctx.branch.id],
     );
     if (rows.length === 0) throw new UserError("That shipment wasn't found.");
+    if (rows[0].status === "arrived") throw new UserError("This shipment has arrived and its items are in stock, so it can't be changed.");
+    if (rows[0].status === "cancelled") throw new UserError("This shipment was cancelled, so it can't be changed.");
     await tx.query(
       `UPDATE shipments
           SET status = $1,
@@ -188,5 +230,91 @@ export async function updateShipmentStatus(
       `Shipment ${SHIPMENT_STATUS[change.status].toLowerCase()}`,
       [rows[0].reference || "No reference", change.delayReason?.trim()].filter(Boolean).join(": "),
     );
+  });
+}
+
+export interface ReceivedItem {
+  itemId: string;
+  quantity: number; // units that actually came; 0 if this item didn't come
+  lotNumber: string;
+  expiryDate: string;
+}
+
+// Marks a shipment arrived and adds every item that came to stock, all in one
+// go: either everything is saved or nothing is. Running it a second time for
+// the same shipment does nothing to the stock and says it was already done.
+export async function receiveShipment(
+  ctx: Ctx,
+  shipmentId: string,
+  input: { receivedDate?: string; items: ReceivedItem[] },
+): Promise<{ unitsAdded: number }> {
+  requireCan(ctx, "stock.receive");
+  const received = input.receivedDate || todayISO();
+  if (!isISODate(received)) throw new UserError("The received date is not a valid date.");
+  if (received > todayISO()) throw new UserError("The received date can't be in the future.");
+
+  return transaction(async (tx) => {
+    // Claim the shipment first. Only one person can move it from "on its way"
+    // to "arrived"; if someone else already did (or clicks at the same moment),
+    // this finds nothing to update and stops before touching the stock.
+    const claimed = await tx.query<{ reference: string; supplier_id: string | null }>(
+      `UPDATE shipments SET status = 'arrived', arrived_at = now(), updated_at = now()
+        WHERE id = $1 AND pharmacy_id = $2 AND branch_id = $3 AND status IN ('ordered', 'delayed')
+        RETURNING reference, supplier_id`,
+      [shipmentId, ctx.pharmacy.id, ctx.branch.id],
+    );
+    if (claimed.length === 0) {
+      const now = await tx.query<{ status: string }>(
+        "SELECT status FROM shipments WHERE id = $1 AND pharmacy_id = $2 AND branch_id = $3",
+        [shipmentId, ctx.pharmacy.id, ctx.branch.id],
+      );
+      if (now.length === 0) throw new UserError("That shipment wasn't found.");
+      if (now[0].status === "arrived") throw new UserError("This shipment was already marked arrived, so its stock was already added. Nothing was added again.");
+      throw new UserError("This shipment was cancelled, so it can't be received.");
+    }
+    const shipment = claimed[0];
+
+    const items = await tx.query<{ id: string; product_id: string; quantity: number; received_quantity: number | null; name: string }>(
+      `SELECT i.id, i.product_id, i.quantity, i.received_quantity, p.name
+         FROM shipment_items i JOIN products p ON p.id = i.product_id
+        WHERE i.shipment_id = $1 AND i.pharmacy_id = $2
+        ORDER BY p.name, i.id`,
+      [shipmentId, ctx.pharmacy.id],
+    );
+    const byId = new Map(input.items.map((i) => [i.itemId, i]));
+    let unitsAdded = 0;
+    for (const item of items) {
+      if (item.received_quantity !== null) continue; // already in stock
+      const got = byId.get(item.id);
+      if (!got) throw new UserError(`Please fill in what came for ${item.name}.`);
+      if (!Number.isInteger(got.quantity) || got.quantity < 0) {
+        throw new UserError(`Units received for ${item.name} must be a whole number (0 if none came).`);
+      }
+      let batchId: string | null = null;
+      if (got.quantity > 0) {
+        if (!got.lotNumber.trim()) throw new UserError(`Please enter the batch (lot) number for ${item.name}.`);
+        if (!isISODate(got.expiryDate)) throw new UserError(`Please enter the expiry date for ${item.name}.`);
+        batchId = await receiveStock(
+          ctx,
+          {
+            productId: item.product_id,
+            lotNumber: got.lotNumber,
+            expiryDate: got.expiryDate,
+            receivedDate: received,
+            quantity: got.quantity,
+            supplierId: shipment.supplier_id,
+            invoice: shipment.reference,
+            note: "From shipment",
+            shipmentItemId: item.id,
+          },
+          tx,
+        );
+        unitsAdded += got.quantity;
+      }
+      await tx.query("UPDATE shipment_items SET received_quantity = $1, batch_id = $2 WHERE id = $3", [got.quantity, batchId, item.id]);
+    }
+    if (unitsAdded === 0) throw new UserError("No units were entered. If nothing came, cancel the shipment instead.");
+    await logActivity(tx, ctx.pharmacy.id, ctx.user.id, "Shipment arrived", `${shipment.reference || "No reference"}: ${unitsAdded} units added to stock`);
+    return { unitsAdded };
   });
 }

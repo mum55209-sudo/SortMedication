@@ -326,6 +326,20 @@ CREATE INDEX pharmacies_stripe_subscription_idx ON pharmacies (stripe_subscripti
   END IF;
 END $do$;
 
+-- Step 10
+DO $do$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 10) THEN
+    EXECUTE $step$
+ALTER TABLE shipment_items ADD COLUMN received_quantity INTEGER CHECK (received_quantity >= 0);
+ALTER TABLE shipment_items ADD COLUMN batch_id TEXT REFERENCES batches(id);
+ALTER TABLE movements ADD COLUMN shipment_item_id TEXT REFERENCES shipment_items(id);
+CREATE UNIQUE INDEX movements_shipment_item_once ON movements (shipment_item_id) WHERE shipment_item_id IS NOT NULL;
+    $step$;
+    INSERT INTO schema_migrations (version) VALUES (10);
+  END IF;
+END $do$;
+
 -- Hide every table from Supabase's public Data API (the app connects directly and isn't affected).
 DO $$
 DECLARE t record;

@@ -278,6 +278,16 @@ ALTER TABLE pharmacies ADD COLUMN subscription_renews_at TIMESTAMPTZ;
 ALTER TABLE pharmacies ADD COLUMN subscription_cancel_at_period_end BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX pharmacies_stripe_subscription_idx ON pharmacies (stripe_subscription_id);
 `,
+  // 10: When a shipment arrives its items go straight into stock. Each item
+  // remembers how many units came and which batch they went into, and each
+  // stock movement remembers which shipment item it came from. The unique
+  // index means one shipment item can only ever be added to stock once.
+  `
+ALTER TABLE shipment_items ADD COLUMN received_quantity INTEGER CHECK (received_quantity >= 0);
+ALTER TABLE shipment_items ADD COLUMN batch_id TEXT REFERENCES batches(id);
+ALTER TABLE movements ADD COLUMN shipment_item_id TEXT REFERENCES shipment_items(id);
+CREATE UNIQUE INDEX movements_shipment_item_once ON movements (shipment_item_id) WHERE shipment_item_id IS NOT NULL;
+`,
 ];
 
 // The whole database as one SQL script, for pasting into Supabase's SQL

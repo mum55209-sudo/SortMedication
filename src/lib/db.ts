@@ -8,6 +8,7 @@
 //
 // The rest of the app only uses `query`, `one` and `transaction` from here.
 
+import { UserError } from "./errors";
 import { MIGRATIONS } from "./schema";
 
 export type Row = Record<string, unknown>;
@@ -159,6 +160,22 @@ async function lockDownTables(db: Driver) {
 
 // False when the site is online (Vercel) but hasn't been given its database
 // yet. Sign-up and sign-in can't work until DATABASE_URL is added.
+// Turns a database connection error into plain words for the owner.
+// Returns null when the error isn't about reaching the database.
+export function explainDatabaseError(err: unknown): string | null {
+  if (err instanceof UserError) return null;
+  const msg = err instanceof Error ? `${err.message} ${(err as { code?: string }).code ?? ""}` : String(err);
+  if (/DATABASE_URL is not set/i.test(msg)) return "DATABASE_URL isn't set in Vercel.";
+  if (/password authentication failed/i.test(msg)) return "The password inside DATABASE_URL is wrong.";
+  if (/ENOTFOUND|getaddrinfo|Tenant or user not found/i.test(msg)) {
+    return "Couldn't find the database. If your Supabase project is paused (free projects pause after a week without use), open supabase.com, pick the project and click Restore. Otherwise copy DATABASE_URL again from Supabase > Connect > Transaction pooler.";
+  }
+  if (/timeout|ETIMEDOUT|ECONNREFUSED|ECONNRESET|Connection terminated|connection slots|too many connections|Max client connections/i.test(msg)) {
+    return "Couldn't reach the database. Supabase pauses free projects after a week without use: open supabase.com, pick your project and click Restore, wait a few minutes, then try again.";
+  }
+  return null;
+}
+
 export function databaseConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL) || !process.env.VERCEL;
 }

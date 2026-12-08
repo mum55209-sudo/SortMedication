@@ -20,6 +20,8 @@ import {
   verifyLogin,
 } from "@/lib/accounts";
 import { parseCsv } from "@/lib/csv";
+import { explainDatabaseError } from "@/lib/db";
+import { loadSampleData } from "@/lib/sample-data";
 import { can, type MovementType } from "@/lib/domain";
 import { toActionError, UserError, type ActionResult } from "@/lib/errors";
 import { cookies, headers } from "next/headers";
@@ -74,6 +76,11 @@ export async function signupAction(fd: FormData): Promise<ActionResult> {
     });
     await startSession(userId);
   } catch (err) {
+    const dbProblem = explainDatabaseError(err);
+    if (dbProblem) {
+      console.error("Sign-up couldn't reach the database", err);
+      return { error: `Sign-up isn't working right now. ${dbProblem}` };
+    }
     return toActionError(err);
   }
   redirect("/inventory?welcome=1");
@@ -103,9 +110,26 @@ export async function loginAction(fd: FormData): Promise<ActionResult> {
     const user = await verifyLogin(text(fd, "email"), text(fd, "password"));
     await startSession(user.id);
   } catch (err) {
+    const dbProblem = explainDatabaseError(err);
+    if (dbProblem) {
+      console.error("Sign-in couldn't reach the database", err);
+      return { error: `Sign-in isn't working right now. ${dbProblem}` };
+    }
     return toActionError(err);
   }
   redirect("/inventory");
+}
+
+// Fills an empty pharmacy with made-up data (see lib/sample-data.ts).
+export async function loadSampleDataAction(): Promise<ActionResult> {
+  const ctx = await requireContext();
+  try {
+    await loadSampleData(ctx);
+  } catch (err) {
+    return toActionError(err);
+  }
+  revalidatePath("/", "layout");
+  redirect("/dashboard");
 }
 
 export async function logoutAction() {

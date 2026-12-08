@@ -4,14 +4,23 @@ import { loginAction } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { GoogleButton } from "@/components/GoogleButton";
 import { TRIAL_DAYS } from "@/lib/domain";
-import { databaseConfigured } from "@/lib/db";
+import { databaseConfigured, explainDatabaseError } from "@/lib/db";
 import { googleProblemText } from "@/lib/google";
 import { getContext } from "@/lib/session";
 import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { savedTheme } from "@/lib/theme";
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ google?: string }> }) {
-  if (await getContext()) redirect("/inventory");
+  // If the database can't be reached, still show the form (with a note)
+  // instead of a blank error page.
+  let loggedIn = false;
+  let dbProblem: string | null = null;
+  try {
+    loggedIn = Boolean(await getContext());
+  } catch (err) {
+    dbProblem = explainDatabaseError(err) ?? "The database didn't answer.";
+  }
+  if (loggedIn) redirect("/inventory");
   const googleProblem = googleProblemText((await searchParams).google);
   return (
     <main className="narrow">
@@ -25,6 +34,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
             DATABASE_URL in Vercel (Settings &gt; Environment Variables) and redeploy.
           </p>
         )}
+        {dbProblem && databaseConfigured() && (
+          <p className="warning" role="alert">Sign-in can&apos;t reach the database right now. {dbProblem}</p>
+        )}
         {googleProblem && <p className="error" role="alert">{googleProblem}</p>}
         <GoogleButton from="login" label="Sign in with Google" />
         <p className="or">or sign in with your email</p>
@@ -33,7 +45,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
           <button type="submit">Sign in</button>
         </ActionForm>
-        <p className="small muted">Forgot your password? Ask your pharmacy owner to reset it.</p>
+        <p className="small muted">Forgot your password? Staff: ask your pharmacy owner to reset it. Owners: see &quot;Locked out&quot; in the README.</p>
       </div>
       <div className="card">
         <h2>No account yet?</h2>

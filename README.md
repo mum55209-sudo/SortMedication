@@ -263,10 +263,13 @@ Use Stripe's **test mode** to practise: it looks real but no money moves.
    click **Save** (or **Activate test link**), so the Manage button works.
 6. In Vercel, open the project's **Settings → Environment Variables** and
    add `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID` and `STRIPE_WEBHOOK_SECRET`.
-   Then **Redeploy**.
+   To show the card form inside SortMed (Stripe's "embedded form"), also
+   add `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`: the **Publishable key** from
+   Developers → API keys (starts with `pk_test_`). Without it, owners pay
+   on Stripe's own checkout page instead. Then **Redeploy**.
 7. Open `/setup-check`. It asks Stripe whether the key, price, customer
    portal and webhook are all right, and says exactly what to fix if not.
-   When all five Stripe rows are ticked, Then sign in as an
+   When all the Stripe rows are ticked, Then sign in as an
    owner, go to Settings → Subscription and press **Subscribe with card**.
    Pay with card `4242 4242 4242 4242`, any future date, any 3-digit code
    and any ZIP. You come back to SortMed with the subscription active.

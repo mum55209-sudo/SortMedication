@@ -25,7 +25,7 @@ import { loadSampleData } from "@/lib/sample-data";
 import { can, type MovementType } from "@/lib/domain";
 import { toActionError, UserError, type ActionResult } from "@/lib/errors";
 import { cookies, headers } from "next/headers";
-import { createCheckout, createPortal, stripeConfigured } from "@/lib/billing";
+import { createCheckout, createEmbeddedCheckout, createPortal, stripeConfigured } from "@/lib/billing";
 import { endSession, GOOGLE_SIGNUP_COOKIE, requireContext, sessionToken, startSession } from "@/lib/session";
 import {
   createProduct,
@@ -538,6 +538,18 @@ export async function startSubscriptionAction(): Promise<ActionResult> {
     return toActionError(err);
   }
   redirect(url);
+}
+
+// For the embedded card form: returns the client secret of a new checkout.
+export async function embeddedCheckoutAction(): Promise<{ clientSecret?: string; error?: string }> {
+  const ctx = await requireContext();
+  if (!can(ctx.user.role, "settings.edit")) return { error: "Only the pharmacy owner can manage the subscription." };
+  if (!stripeConfigured()) return { error: "Online payment isn't switched on yet." };
+  try {
+    return { clientSecret: await createEmbeddedCheckout(ctx.pharmacy, ctx.user.email, await siteUrl()) };
+  } catch (err) {
+    return toActionError(err);
+  }
 }
 
 export async function manageSubscriptionAction(): Promise<ActionResult> {

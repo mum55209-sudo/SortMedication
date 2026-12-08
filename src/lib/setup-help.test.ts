@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { contextForUser, createPharmacyAccount, verifyLogin, type Ctx } from "./accounts";
-import { checkStripeSetup } from "./billing";
+import { checkStripeSetup, createEmbeddedCheckout, embeddedFormKey } from "./billing";
 import { explainDatabaseError, one, query } from "./db";
 import { UserError } from "./errors";
 import { listPrescriptions } from "./prescriptions";
@@ -62,7 +62,7 @@ describe("explainDatabaseError", () => {
 describe("Stripe setup check", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    for (const k of ["STRIPE_SECRET_KEY", "STRIPE_PRICE_ID", "STRIPE_WEBHOOK_SECRET"]) delete process.env[k];
+    for (const k of ["STRIPE_SECRET_KEY", "STRIPE_PRICE_ID", "STRIPE_WEBHOOK_SECRET", "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"]) delete process.env[k];
   });
   const url = "https://sort-medi.vercel.app/api/stripe/webhook";
 
@@ -98,6 +98,7 @@ describe("Stripe setup check", () => {
     process.env.STRIPE_SECRET_KEY = "sk_test_abc";
     process.env.STRIPE_PRICE_ID = "price_123";
     process.env.STRIPE_WEBHOOK_SECRET = "whsec_1";
+    process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test_abc";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (u: string) => {
@@ -110,5 +111,41 @@ describe("Stripe setup check", () => {
     const rows = await checkStripeSetup(url);
     expect(rows.every((r) => r.ok)).toBe(true);
     expect(rows.find((r) => r.name === "Stripe price")!.note).toMatch(/80.00 USD every month/);
+  });
+});
+
+describe("embedded card form", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const k of ["STRIPE_SECRET_KEY", "STRIPE_PRICE_ID", "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"]) delete process.env[k];
+  });
+
+  it("only shows when the publishable key is set", () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_abc";
+    process.env.STRIPE_PRICE_ID = "price_123";
+    expect(embeddedFormKey()).toBeNull();
+    process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test_abc";
+    expect(embeddedFormKey()).toBe("pk_test_abc");
+  });
+
+  it("asks Stripe for a ui_mode=form checkout and returns its client secret", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_abc";
+    process.env.STRIPE_PRICE_ID = "price_123";
+    const fetchMock = vi.fn(async () => Response.json({ client_secret: "cs_test_1_secret_x" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const pharmacy = { id: "ph1", name: "Rx", trial_ends_at: new Date(Date.now() + 10 * 86_400_000) };
+    expect(await createEmbeddedCheckout(pharmacy, "o@example.com", "https://sort-medi.vercel.app/")).toBe("cs_test_1_secret_x");
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.headers as Record<string, string>)["Stripe-Version"]).toBe("2026-03-25.dahlia");
+    const body = new URLSearchParams(String(init.body));
+    expect(body.get("ui_mode")).toBe("form");
+    expect(body.get("mode")).toBe("subscription");
+    expect(body.get("line_items[0][price]")).toBe("price_123");
+    expect(body.get("integration_identifier")).toBe("custom_embedded_web_0001");
+    expect(body.get("payment_method_collection")).toBe("always");
+    expect(body.get("return_url")).toBe("https://sort-medi.vercel.app/settings/billing?checkout={CHECKOUT_SESSION_ID}");
+    expect(body.get("success_url")).toBeNull();
+    expect(body.get("client_reference_id")).toBe("ph1");
+    expect(body.get("subscription_data[trial_end]")).toBeTruthy();
   });
 });

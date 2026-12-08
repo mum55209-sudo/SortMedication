@@ -1,8 +1,9 @@
-import { manageSubscriptionAction, startSubscriptionAction } from "@/app/actions";
+import { embeddedCheckoutAction, manageSubscriptionAction, startSubscriptionAction } from "@/app/actions";
+import { StripeCardForm } from "@/components/StripeCardForm";
 import { ActionForm } from "@/components/ActionForm";
 import { SettingsTabs } from "@/components/SettingsTabs";
 import { formatDate } from "@/components/ui";
-import { confirmCheckout, stripeConfigured, stripeTestMode } from "@/lib/billing";
+import { confirmCheckout, embeddedFormKey, stripeConfigured, stripeTestMode } from "@/lib/billing";
 import { PRICE_PER_MONTH_USD, trialDaysLeft } from "@/lib/domain";
 import { UserError } from "@/lib/errors";
 import { requireContext } from "@/lib/session";
@@ -83,7 +84,8 @@ export default async function BillingPage({
           <p className="error">Your free trial has ended. Your data is safe and you can still view and export it.</p>
         )}
 
-        {canStart && (
+        {canStart && embeddedFormKey() && <StripeCardForm publishableKey={embeddedFormKey()!} getClientSecret={embeddedCheckoutAction} />}
+        {canStart && !embeddedFormKey() && (
           <ActionForm action={startSubscriptionAction} className="actions">
             <button type="submit">Subscribe with card</button>
           </ActionForm>
@@ -97,7 +99,7 @@ export default async function BillingPage({
           <p>Online card payment isn&apos;t switched on yet. Please contact us to start your subscription.</p>
         )}
         {!owner && !subscribed && <p className="muted small">Only the pharmacy owner can start the subscription.</p>}
-        {online && <p className="muted small">Card details are typed on Stripe&apos;s secure page and never stored by SortMed.</p>}
+        {online && <p className="muted small">Card details are typed into Stripe&apos;s secure form and never stored by SortMed.</p>}
         <p className="muted small">Larger pharmacy groups: contact us for custom pricing.</p>
       </div>
     </>

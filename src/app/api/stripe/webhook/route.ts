@@ -7,6 +7,15 @@ import { handleStripeEvent, verifyStripeSignature } from "@/lib/billing";
 
 export const dynamic = "force-dynamic";
 
+// Opening this address in a browser just confirms it exists. Stripe uses POST.
+export function GET() {
+  return Response.json({
+    ok: true,
+    note: "This is the Stripe webhook address. Stripe sends messages here; there is nothing to see in a browser.",
+    secretSet: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
+  });
+}
+
 export async function POST(request: Request) {
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!secret) return Response.json({ error: "STRIPE_WEBHOOK_SECRET isn't set." }, { status: 503 });

@@ -264,7 +264,9 @@ Use Stripe's **test mode** to practise: it looks real but no money moves.
 6. In Vercel, open the project's **Settings → Environment Variables** and
    add `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID` and `STRIPE_WEBHOOK_SECRET`.
    Then **Redeploy**.
-7. Open `/setup-check` to see both Stripe rows ticked. Then sign in as an
+7. Open `/setup-check`. It asks Stripe whether the key, price, customer
+   portal and webhook are all right, and says exactly what to fix if not.
+   When all five Stripe rows are ticked, Then sign in as an
    owner, go to Settings → Subscription and press **Subscribe with card**.
    Pay with card `4242 4242 4242 4242`, any future date, any 3-digit code
    and any ZIP. You come back to SortMed with the subscription active.
@@ -280,6 +282,28 @@ read-only (data can still be viewed and exported).
 When you're ready for real money, finish your business details in Stripe,
 switch Test mode off, make the same product, webhook and portal in live
 mode, and replace the three values in Vercel with the live ones.
+
+## Can't sign in?
+
+- **After the free trial:** you can always sign in. The account becomes
+  read-only until you subscribe, and Settings → Subscription still works.
+- **"Couldn't reach the database":** Supabase pauses free projects after
+  about a week without use. Open https://supabase.com/dashboard, pick the
+  project and click **Restore project**, wait a few minutes, then sign in.
+- **Locked out (owner forgot the password):** for a test account, the
+  quickest fix is to sign up again with a different email. Staff
+  passwords can be reset by the owner in Settings → Staff.
+- Always use the main address, https://sort-medi.vercel.app. Older
+  preview links can point at old versions of the app.
+
+## Showing the app to someone (for example a grader)
+
+Anyone can sign up at https://sort-medi.vercel.app/signup and gets their
+own pharmacy with a 14-day free trial and every feature switched on. On
+the empty Inventory page they can press **Load sample data** to fill it
+with made-up medications, stock, patients and prescriptions, so the
+dashboard, warnings, reports and prescriptions all have something to show.
+After 14 days their pharmacy turns read-only (still viewable).
 
 ## AI assistant (Google Gemini)
 

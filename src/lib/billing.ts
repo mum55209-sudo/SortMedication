@@ -255,3 +255,113 @@ export async function handleStripeEvent(event: StripeEvent): Promise<string> {
   }
   return `ignored: ${event.type}`;
 }
+
+// ---------- Setup check ----------
+
+export interface StripeCheck {
+  name: string;
+  ok: boolean;
+  note: string;
+}
+
+export const WEBHOOK_EVENTS = [
+  "checkout.session.completed",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+];
+
+// Asks Stripe whether everything the app needs is in place, for /setup-check.
+// It only reads from Stripe; nothing is created or changed.
+export async function checkStripeSetup(webhookUrl: string): Promise<StripeCheck[]> {
+  const key = process.env.STRIPE_SECRET_KEY ?? "";
+  const priceId = process.env.STRIPE_PRICE_ID ?? "";
+  const secret = process.env.STRIPE_WEBHOOK_SECRET ?? "";
+  const checks: StripeCheck[] = [];
+
+  // 1. The secret key
+  if (!key) {
+    return [{ name: "Stripe secret key", ok: false, note: "Add STRIPE_SECRET_KEY (starts with sk_test_) in Vercel. Find it in Stripe > Developers > API keys > Secret key." }];
+  }
+  if (/^pk_/.test(key)) {
+    return [{ name: "Stripe secret key", ok: false, note: "STRIPE_SECRET_KEY holds the publishable key (pk_...). Use the Secret key instead, which starts with sk_test_." }];
+  }
+  if (!/^(sk|rk)_(test|live)_/.test(key)) {
+    return [{ name: "Stripe secret key", ok: false, note: "STRIPE_SECRET_KEY should start with sk_test_. Copy it again from Stripe > Developers > API keys, with no spaces." }];
+  }
+  const testKey = stripeTestMode();
+  try {
+    await stripe("GET", "/balance");
+    checks.push({ name: "Stripe secret key", ok: true, note: testKey ? "Stripe accepted the key. Test mode: no real money is taken." : "Stripe accepted the key. LIVE mode: real cards are charged." });
+  } catch (err) {
+    checks.push({ name: "Stripe secret key", ok: false, note: err instanceof Error ? err.message : "Stripe didn't accept the key." });
+    return checks;
+  }
+
+  // 2. The price
+  if (!priceId) {
+    checks.push({ name: "Stripe price", ok: false, note: "Add STRIPE_PRICE_ID in Vercel. In Stripe, open Product catalog > your product, then copy the ID of the $80/month price (it starts with price_)." });
+  } else if (/^prod_/.test(priceId)) {
+    checks.push({ name: "Stripe price", ok: false, note: "STRIPE_PRICE_ID holds a product ID (prod_...). Open the product in Stripe and copy the ID of its price instead (it starts with price_)." });
+  } else {
+    try {
+      const price = await stripe<{ active: boolean; livemode: boolean; unit_amount: number | null; currency: string; recurring: { interval: string } | null }>(
+        "GET",
+        `/prices/${encodeURIComponent(priceId)}`,
+      );
+      const amount = price.unit_amount != null ? `${(price.unit_amount / 100).toFixed(2)} ${price.currency.toUpperCase()}` : "custom amount";
+      if (!price.active) checks.push({ name: "Stripe price", ok: false, note: "That price is archived in Stripe. Make it active again, or add a new price and copy its ID." });
+      else if (!price.recurring) checks.push({ name: "Stripe price", ok: false, note: `That price (${amount}) is one-off. Add a price that is Recurring, monthly, and copy its ID.` });
+      else checks.push({ name: "Stripe price", ok: true, note: `Found: ${amount} every ${price.recurring.interval}.` });
+    } catch (err) {
+      checks.push({ name: "Stripe price", ok: false, note: err instanceof Error ? err.message : "Stripe couldn't find that price." });
+    }
+  }
+
+  // 3. The customer portal (for "Manage card or cancel")
+  try {
+    const portal = await stripe<{ data: { active: boolean }[] }>("GET", "/billing_portal/configurations?limit=10");
+    const on = portal.data.some((c) => c.active);
+    checks.push({
+      name: "Stripe customer portal",
+      ok: on,
+      note: on
+        ? "Switched on, so owners can change card or cancel."
+        : "Not saved yet. In Stripe (Test mode), open Settings > Billing > Customer portal and click Save.",
+    });
+  } catch (err) {
+    checks.push({ name: "Stripe customer portal", ok: false, note: err instanceof Error ? err.message : "Couldn't check the portal." });
+  }
+
+  // 4. The webhook
+  try {
+    const hooks = await stripe<{ data: { url: string; status: string; enabled_events: string[] }[] }>("GET", "/webhook_endpoints?limit=100");
+    const want = webhookUrl.replace(/\/+$/, "");
+    const mine = hooks.data.find((h) => h.url.replace(/\/+$/, "") === want);
+    if (!mine) {
+      const others = hooks.data.map((h) => h.url).join(", ");
+      checks.push({
+        name: "Stripe webhook",
+        ok: false,
+        note: `No webhook in Stripe sends to ${want}.${others ? ` Found: ${others}. Edit it to use the address below.` : " Add one (see the address below)."}`,
+      });
+    } else {
+      const missing = mine.enabled_events.includes("*") ? [] : WEBHOOK_EVENTS.filter((e) => !mine.enabled_events.includes(e));
+      if (mine.status !== "enabled") checks.push({ name: "Stripe webhook", ok: false, note: "The webhook is disabled in Stripe. Open it and enable it." });
+      else if (missing.length) checks.push({ name: "Stripe webhook", ok: false, note: `The webhook is missing these events: ${missing.join(", ")}. Open it in Stripe and add them.` });
+      else checks.push({ name: "Stripe webhook", ok: true, note: "Set up with the right address and events." });
+    }
+  } catch (err) {
+    checks.push({ name: "Stripe webhook", ok: false, note: err instanceof Error ? err.message : "Couldn't check webhooks." });
+  }
+
+  // 5. The webhook's signing secret
+  checks.push(
+    !secret
+      ? { name: "Stripe webhook secret", ok: false, note: "Add STRIPE_WEBHOOK_SECRET in Vercel. Open your webhook in Stripe and click Reveal under Signing secret (it starts with whsec_)." }
+      : !/^whsec_/.test(secret)
+        ? { name: "Stripe webhook secret", ok: false, note: "STRIPE_WEBHOOK_SECRET should start with whsec_. It's the webhook's Signing secret, not an API key." }
+        : { name: "Stripe webhook secret", ok: true, note: "Set. If payments don't show up, check it is the signing secret of the webhook above (each webhook has its own)." },
+  );
+  return checks;
+}

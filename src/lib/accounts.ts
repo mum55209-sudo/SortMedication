@@ -6,7 +6,8 @@ import { newId, one, query, transaction, type Queryable } from "./db";
 import { canWrite, ROLES, TRIAL_DAYS, type Role } from "./domain";
 import { UserError } from "./errors";
 
-const SESSION_DAYS = 14;
+// Kept longer than the free trial, so nobody is logged out the day it ends.
+const SESSION_DAYS = 30;
 const MIN_PASSWORD = 8;
 
 export interface Pharmacy {

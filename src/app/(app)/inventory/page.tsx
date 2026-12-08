@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { can } from "@/lib/domain";
+import { loadSampleDataAction } from "@/app/actions";
+import { ActionForm } from "@/components/ActionForm";
 import { requireContext } from "@/lib/session";
 import { findByCode, listInventory } from "@/lib/stock";
 import { Flags, formatDate, Qty, rowClass } from "@/components/ui";
@@ -76,6 +78,14 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
                 <li>Record deliveries with <Link href="/receive">Receive stock</Link>, entering the lot number and expiry from the pack.</li>
                 <li>Invite your team in <Link href="/settings/staff">Settings → Staff</Link>.</li>
               </ol>
+              {can(ctx.user.role, "products.edit") && can(ctx.user.role, "patients") && ctx.writable && (
+                <div className="notice">
+                  <p><strong>Just looking around?</strong> Fill the app with made-up medications, stock, patients and prescriptions to see every page in action.</p>
+                  <ActionForm action={loadSampleDataAction}>
+                    <button type="submit" className="secondary">Load sample data</button>
+                  </ActionForm>
+                </div>
+              )}
             </div>
           )
         ) : (

@@ -39,7 +39,13 @@ describe("Sign up with Google", () => {
     const res = await googleSignIn({ sub: "g-2", email: "pw@example.com", name: "Pat" });
     if (res.kind !== "new") throw new Error("expected new");
     const { userId } = await createPharmacyWithGoogle(res.signupToken, { pharmacyName: "Pat's", ownerName: "Pat" });
+    process.env.GOOGLE_CLIENT_ID = "id";
+    process.env.GOOGLE_CLIENT_SECRET = "secret";
     await expect(verifyLogin("pw@example.com", "")).rejects.toThrow("Sign in with Google");
+    delete process.env.GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_SECRET;
+    // With Google switched off, the message doesn't mention it.
+    await expect(verifyLogin("pw@example.com", "")).rejects.toThrow("Check for typos");
     expect(await hasPassword(userId)).toBe(false);
 
     const ctx = await contextForUser((await verifyLoginOrNull(userId))!, null);

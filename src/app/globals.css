@@ -288,3 +288,4 @@ h1 + .button.google { margin-top: 16px; }
 .chat-form .grow { flex: 1; min-width: 220px; }
 .chat-examples p { margin: 0 0 8px; }
 .drug-info-note { margin: 12px 0 0; }
+.stripe-form { min-height: 40px; margin: 8px 0; }

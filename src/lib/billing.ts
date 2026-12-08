@@ -32,6 +32,17 @@ export function stripeConfigured(): boolean {
 }
 
 // True while using Stripe's practice keys: nobody is really charged.
+// The publishable key (pk_test_...), under either name.
+export function publishableKey(): string {
+  return (process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
+}
+
+// The embedded card form also needs the publishable key.
+export function embeddedFormKey(): string | null {
+  const key = publishableKey();
+  return stripeConfigured() && /^pk_(test|live)_/.test(key) ? key : null;
+}
+
 export function stripeTestMode(): boolean {
   return (process.env.STRIPE_SECRET_KEY ?? "").startsWith("sk_test_") || (process.env.STRIPE_SECRET_KEY ?? "").startsWith("rk_test_");
 }
@@ -52,7 +63,10 @@ export function stripeForm(data: Record<string, unknown>, prefix = ""): string {
   return parts.join("&");
 }
 
-async function stripe<T>(method: "GET" | "POST", path: string, data?: Record<string, unknown>): Promise<T> {
+// Stripe's embedded payment form (ui_mode "form") needs this API version or later.
+export const FORM_API_VERSION = "2026-03-25.dahlia";
+
+async function stripe<T>(method: "GET" | "POST", path: string, data?: Record<string, unknown>, apiVersion = "2024-06-20"): Promise<T> {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new UserError("Card payments aren't switched on yet.");
   let res: Response;
@@ -62,7 +76,7 @@ async function stripe<T>(method: "GET" | "POST", path: string, data?: Record<str
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/x-www-form-urlencoded",
-        "Stripe-Version": "2024-06-20",
+        "Stripe-Version": apiVersion,
       },
       body: method === "POST" && data ? stripeForm(data) : undefined,
     });
@@ -153,15 +167,13 @@ export interface BillingPharmacy {
   stripe_customer_id?: string | null;
 }
 
-// Makes a Stripe checkout page for this pharmacy and returns its address.
-export async function createCheckout(pharmacy: BillingPharmacy, ownerEmail: string, baseUrl: string, now = new Date()): Promise<string> {
+function checkoutParams(pharmacy: BillingPharmacy, ownerEmail: string, now: Date) {
   const priceId = process.env.STRIPE_PRICE_ID;
   if (!stripeConfigured() || !priceId) throw new UserError("Card payments aren't switched on yet.");
-  const base = baseUrl.replace(/\/+$/, "");
   // Any free-trial days left carry over, so subscribing early costs nothing extra.
   const trialEnd = new Date(pharmacy.trial_ends_at);
   const keepTrial = trialEnd.getTime() - now.getTime() > MIN_TRIAL_MS;
-  const session = await stripe<{ url: string }>("POST", "/checkout/sessions", {
+  return {
     mode: "subscription",
     line_items: { 0: { price: priceId, quantity: 1 } },
     client_reference_id: pharmacy.id,
@@ -171,10 +183,45 @@ export async function createCheckout(pharmacy: BillingPharmacy, ownerEmail: stri
       ...(keepTrial ? { trial_end: Math.floor(trialEnd.getTime() / 1000) } : {}),
     },
     metadata: { pharmacy_id: pharmacy.id },
+  };
+}
+
+// Makes a Stripe checkout page for this pharmacy and returns its address.
+// Used when the embedded form isn't set up (no publishable key).
+export async function createCheckout(pharmacy: BillingPharmacy, ownerEmail: string, baseUrl: string, now = new Date()): Promise<string> {
+  const base = baseUrl.replace(/\/+$/, "");
+  const session = await stripe<{ url: string }>("POST", "/checkout/sessions", {
+    ...checkoutParams(pharmacy, ownerEmail, now),
     success_url: `${base}/settings/billing?checkout={CHECKOUT_SESSION_ID}`,
     cancel_url: `${base}/settings/billing?cancelled=1`,
   });
   return session.url;
+}
+
+// Makes a checkout for Stripe's embedded card form, shown inside
+// Settings > Subscription. Returns the client secret the form needs.
+// The settings below come from Stripe's Checkout Studio.
+export async function createEmbeddedCheckout(pharmacy: BillingPharmacy, ownerEmail: string, baseUrl: string, now = new Date()): Promise<string> {
+  const base = baseUrl.replace(/\/+$/, "");
+  const session = await stripe<{ client_secret: string }>(
+    "POST",
+    "/checkout/sessions",
+    {
+      ...checkoutParams(pharmacy, ownerEmail, now),
+      ui_mode: "form",
+      integration_identifier: "custom_embedded_web_0001",
+      billing_address_collection: "auto",
+      phone_number_collection: { enabled: false },
+      automatic_tax: { enabled: false },
+      payment_method_collection: "always",
+      submit_type: "auto",
+      // After paying, Stripe brings the owner back here and we confirm it.
+      return_url: `${base}/settings/billing?checkout={CHECKOUT_SESSION_ID}`,
+    },
+    FORM_API_VERSION,
+  );
+  if (!session.client_secret) throw new UserError("Stripe didn't return a payment form. Please try again.");
+  return session.client_secret;
 }
 
 // When Stripe sends the owner back, check with Stripe that the checkout
@@ -355,7 +402,19 @@ export async function checkStripeSetup(webhookUrl: string): Promise<StripeCheck[
     checks.push({ name: "Stripe webhook", ok: false, note: err instanceof Error ? err.message : "Couldn't check webhooks." });
   }
 
-  // 5. The webhook's signing secret
+  // 5. The publishable key, for the card form inside SortMed
+  const pk = publishableKey();
+  checks.push(
+    !pk
+      ? { name: "Stripe publishable key", ok: false, note: "Add NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY (starts with pk_test_) in Vercel to show the card form inside SortMed. Without it, owners pay on Stripe's own page instead." }
+      : !/^pk_(test|live)_/.test(pk)
+        ? { name: "Stripe publishable key", ok: false, note: "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY should start with pk_test_. It's the Publishable key in Stripe > Developers > API keys." }
+        : pk.startsWith("pk_test_") !== testKey
+          ? { name: "Stripe publishable key", ok: false, note: "The publishable key and secret key come from different modes. Use both from Test mode." }
+          : { name: "Stripe publishable key", ok: true, note: "Set, so the card form shows inside SortMed." },
+  );
+
+  // 6. The webhook's signing secret
   checks.push(
     !secret
       ? { name: "Stripe webhook secret", ok: false, note: "Add STRIPE_WEBHOOK_SECRET in Vercel. Open your webhook in Stripe and click Reveal under Signing secret (it starts with whsec_)." }

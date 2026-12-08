@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { newId, one, query, transaction, type Queryable } from "./db";
 import { canWrite, ROLES, TRIAL_DAYS, type Role } from "./domain";
 import { UserError } from "./errors";
+import { googleConfigured } from "./google";
 
 // Kept longer than the free trial, so nobody is logged out the day it ends.
 const SESSION_DAYS = 30;
@@ -210,7 +211,9 @@ export async function verifyLogin(email: string, password: string): Promise<User
   const ok = await bcrypt.compare(password, row?.password_hash ?? dummyHash);
   if (!row || !ok || !row.active) {
     throw new UserError(
-      "That email and password don't match. If you signed up with Google, use \"Sign in with Google\". If you don't have an account yet, set one up below.",
+      googleConfigured()
+        ? "That email and password don't match. If you signed up with Google, use \"Sign in with Google\". If you don't have an account yet, set one up below."
+        : "That email and password don't match. Check for typos (passwords are case-sensitive). If you don't have an account yet, set one up below.",
     );
   }
   return row;
